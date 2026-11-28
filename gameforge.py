@@ -853,11 +853,11 @@ class GameForge(tk.Tk):
             return False
         key = str(number)
         names = dict(self.shared["names"])
-        if rename or key not in names:
+        if rename:
             answer = simpledialog.askstring(
                 f"Playthrough {number}", f"Name slot {number}, or leave it blank to use {number}.",
                 initialvalue=names.get(key, ""), parent=self)
-            if answer is None and rename:
+            if answer is None:
                 return True
             name = (answer or "").strip()
             names[key] = "" if name == key else name
