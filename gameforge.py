@@ -20,7 +20,6 @@ import time
 import statistics
 import sys
 import uuid
-import tempfile
 from datetime import datetime
 import tkinter as tk
 from dataclasses import dataclass
@@ -228,8 +227,6 @@ class GameForge(tk.Tk):
         self.repo_link.pack(side="left")
         self.edit_details = ttk.Button(details, text="Edit build name and notes…", command=self.edit_build_details)
         self.edit_details.pack(side="left", padx=6)
-        self.save_game_button = ttk.Button(details, text="Save game…", command=self.manage_save_game)
-        self.save_game_button.pack(side="left", padx=(0, 6))
         self.note_preview = tk.StringVar()
         ttk.Label(details, textvariable=self.note_preview).pack(side="left")
         metrics_bar.pack(fill="x", padx=14)
@@ -443,7 +440,6 @@ class GameForge(tk.Tk):
         self.slot_stats.set(self.describe_slot(record) if supported else "")
         self.repo_link.configure(state="normal" if self.repository_url(record) else "disabled")
         self.edit_details.configure(state="normal" if record else "disabled")
-        self.save_game_button.configure(state="normal" if record else "disabled")
         preview = " ".join(record.get("notes", "").split())
         self.note_preview.set(preview[:55] + ("…" if len(preview) > 55 else ""))
         metrics = record.get("metrics", {})
@@ -466,133 +462,22 @@ class GameForge(tk.Tk):
         if not match: return ""
         return f"https://github.com/{match[1]}/{match[2].removesuffix('.git')}"
 
-    def manage_save_game(self):
-        label = self.selected.get()
-        record = self.builds.get(label)
-        if not record: return
-        dialog = tk.Toplevel(self)
-        dialog.title("Save game")
-        dialog.transient(self)
-        dialog.grab_set()
-        ttk.Label(dialog, text=label).pack(anchor="w", padx=12, pady=8)
-        attached = tk.StringVar(value=Path(record["save_file"]).name if record.get("save_file") else "No save file attached")
-        ttk.Label(dialog, textvariable=attached).pack(anchor="w", padx=12)
-        gta = "GTA VI (VIctory)"
-        custom = "Custom location"
-        args = record.get("args", [])
-        original = Path(args[1]) if len(args) >= 2 and Path(args[1]).name.lower() == "game_scarlett_master.exe" else None
-        preset = tk.StringVar(value=record.get("save_preset", gta if original else custom))
-        ttk.Label(dialog, text="Game / save destination").pack(anchor="w", padx=12, pady=(6, 0))
-        picker = ttk.Combobox(dialog, textvariable=preset, values=(gta, custom), state="readonly")
-        picker.pack(fill="x", padx=12)
-        hint = tk.StringVar()
-        def update_hint(*_):
-            if preset.get() == gta:
-                where = original.parent / "Saves" if original else "Saves inside your original GTA VI folder"
-                hint.set(f"VIctory save ZIP → {where}\nBuilds using the same game folder share these exports. In game, choose F1 → Import Save, then restart.")
-            else:
-                hint.set("Choose the game's active save folder when applying. Close the game first.")
-        update_hint()
-        preset.trace_add("write", update_hint)
-        ttk.Label(dialog, textvariable=hint, wraplength=420).pack(anchor="w", padx=12, pady=6)
-
-        def attach(source=None):
-            if source is None:
-                source = filedialog.askopenfilename(parent=dialog, title="Choose a game save file")
-            if not source: return
-            old = record.get("save_file")
-            try:
-                folder = Path(tempfile.mkdtemp(prefix="GameForge-save-", dir=record["root"]))
-                stored = folder / Path(source).name
-                shutil.copy2(source, stored)
-                record["save_file"] = str(stored)
-                self.persist()
-            except OSError as exc:
-                if old: record["save_file"] = old
-                else: record.pop("save_file", None)
-                messagebox.showerror("Could not attach save", str(exc), parent=dialog)
-                return
-            attached.set(stored.name)
-            apply_button.configure(state="normal")
-
-        def apply():
-            source = Path(record["save_file"])
-            staged = None
-            try:
-                if preset.get() == gta:
-                    if source.suffix.lower() != ".zip":
-                        raise ValueError("Choose a VIctory save export (.zip) for the GTA VI preset.")
-                    game = original
-                    if game is None or not game.is_file():
-                        chosen = filedialog.askdirectory(parent=dialog, title="Select your original GTA VI folder", mustexist=True)
-                        if not chosen: return
-                        game = Path(chosen) / "game_scarlett_master.exe"
-                    if not game.is_file():
-                        raise ValueError("The selected game folder must contain game_scarlett_master.exe.")
-                    folder = game.parent / "Saves"
-                    folder.mkdir(exist_ok=True)
-                else:
-                    folder = filedialog.askdirectory(parent=dialog, title="Choose the game's active save folder", mustexist=True)
-                    if not folder: return
-                destination = Path(folder) / source.name
-                if destination.resolve() == source.resolve():
-                    raise OSError("Select the game's active save folder outside the attached copy.")
-                backup = None
-                if destination.exists():
-                    if not messagebox.askyesno("Replace active save?", f"Back up and replace this file?\n\n{destination}", parent=dialog): return
-                    backup = source.parent / f"previous-{uuid.uuid4().hex[:12]}-{destination.name}"
-                    shutil.copy2(destination, backup)
-                with tempfile.NamedTemporaryFile(dir=folder, delete=False) as temp:
-                    staged = Path(temp.name)
-                shutil.copyfile(source, staged)
-                staged.replace(destination)
-                record["save_preset"] = preset.get()
-                self.persist()
-                attached.set(f"Ready for in-game import: {source.name}" if preset.get() == gta else f"Applied {source.name}")
-                self.write_log(f"Applied save to {destination}" + (f" · Backup: {backup}" if backup else ""))
-            except (ValueError, OSError) as exc:
-                messagebox.showerror("Could not apply save", str(exc), parent=dialog)
-            finally:
-                if staged: staged.unlink(missing_ok=True)
-
-        buttons = ttk.Frame(dialog)
-        buttons.pack(anchor="w", padx=12, pady=8)
-        ttk.Button(buttons, text="Browse for save…", command=attach).pack(side="left")
-        apply_button = ttk.Button(buttons, text="Apply to destination", command=apply,
-                                  state="normal" if record.get("save_file") else "disabled")
-        apply_button.pack(side="left", padx=6)
-
-        sources = {}
-        for other_label, other in self.builds.items():
-            if other_label != label and other.get("save_file"):
-                path = Path(other["save_file"])
-                if path.is_file():
-                    sources[f"Build: {other_label}  ·  {path.name}"] = path
-        if original:
-            for path in sorted((original.parent / "Saves").glob("*.zip")):
-                if path.is_file():
-                    sources[f"Shared GTA VI exports: {path.name}"] = path
-        ttk.Label(dialog, text="Saves from other builds and shared exports").pack(anchor="w", padx=12)
-        source_picker = ttk.Combobox(dialog, state="readonly", values=list(sources), width=65)
-        source_picker.pack(fill="x", padx=12, pady=4)
-        if sources:
-            source_picker.current(0)
-        else:
-            source_picker.set("No saves available from other builds or shared exports")
-        ttk.Button(dialog, text="Copy to selected build", state="normal" if sources else "disabled",
-                   command=lambda: attach(sources[source_picker.get()])).pack(anchor="w", padx=12, pady=(0, 10))
-
     def open_repository(self):
         url = self.repository_url(self.builds.get(self.selected.get()))
         if url:
             webbrowser.open(url)
 
-    def edit_build_details(self):
-        old = self.selected.get()
-        if old not in self.builds: return
-        record = self.builds[old]
+    def edit_build_details(self, new=None):
+        """Name and notes of the selected build, or of a just-finished build (`new` = (label, record, discard)):
+        that one joins the library only with Save build; Cancel, or closing the window, discards it."""
+        if new:
+            old, record, discard = new
+        else:
+            old = self.selected.get()
+            if old not in self.builds: return
+            record = self.builds[old]
         dialog = tk.Toplevel(self)
-        dialog.title("Build details")
+        dialog.title("New build: name and notes" if new else "Edit build name and notes")
         dialog.transient(self)
         dialog.grab_set()
         ttk.Label(dialog, text="Build name").pack(anchor="w", padx=12, pady=(10, 2))
@@ -612,8 +497,11 @@ class GameForge(tk.Tk):
                 return
             previous = self.builds
             updated = dict(record, notes=notes.get("1.0", "end-1c"), repo_url=self.repository_url(record))
-            self.builds = {label if key == old else key: updated if key == old else value
-                           for key, value in previous.items()}
+            if new:
+                self.builds = dict(previous, **{label: updated})
+            else:
+                self.builds = {label if key == old else key: updated if key == old else value
+                               for key, value in previous.items()}
             try:
                 self.persist()
             except OSError as exc:
@@ -623,7 +511,24 @@ class GameForge(tk.Tk):
             self.selected.set(label)
             self.show_metrics()
             dialog.destroy()
-        ttk.Button(dialog, text="Save changes", command=save).pack(anchor="e", padx=12, pady=10)
+            if new:
+                self.write_log(f"Saved to library: {label}")
+                self.project_info.set("Build saved. Clone again to create another version.")
+
+        def cancel():
+            if new:
+                if not messagebox.askyesno("Cancel this build?",
+                                           "Discard the build you just made? It is not added to Saved builds and its "
+                                           "files are deleted.", parent=dialog):
+                    return
+                discard()
+            dialog.destroy()
+
+        dialog.protocol("WM_DELETE_WINDOW", cancel)
+        buttons = ttk.Frame(dialog)
+        buttons.pack(anchor="e", padx=12, pady=10)
+        ttk.Button(buttons, text="Cancel", command=cancel).pack(side="right")
+        ttk.Button(buttons, text="Save build" if new else "Save changes", command=save).pack(side="right", padx=6)
 
     def edit_metrics(self):
         label = self.selected.get()
@@ -747,21 +652,26 @@ class GameForge(tk.Tk):
                                             for p in self.repo_dir.glob(hint) if p.is_file()})
         exe = candidates[0].resolve() if len(candidates) == 1 else None
         label = f"{self.build_name} · {datetime.now():%Y-%m-%d %H-%M} · {self.session_id[:8]}"
-        self.builds[label] = dict(root=str(self.repo_dir), exe=str(exe) if exe and exe.is_relative_to(self.repo_dir.resolve()) else "", id=self.session_id)
-        self.builds[label]["repo_url"] = getattr(self, "cloned_url", "")
+        record = dict(root=str(self.repo_dir), exe=str(exe) if exe and exe.is_relative_to(self.repo_dir.resolve()) else "", id=self.session_id)
+        record["repo_url"] = getattr(self, "cloned_url", "")
         if self.plan and self.plan.engine == "VIctory":
-            self.builds[label]["args"] = ["play", self.game_path]
-        try:
-            self.persist()
-        except OSError:
-            del self.builds[label]
-            raise
-        self.selected.set(label)
-        self.show_metrics()
+            record["args"] = ["play", self.game_path]
+        root = self.repo_dir
         self.repo_dir = self.plan = None
         self.build_button.configure(state="disabled")
-        self.write_log(f"Saved to library: {label}")
-        self.project_info.set("Build saved. Clone again to create another version.")
+
+        def discard():
+            # Only GameForge's own folder for this build (GameForge-<its id>) is removed.
+            if re.fullmatch("[0-9a-f]{32}", record["id"]) and root.name == "GameForge-" + record["id"]:
+                try:
+                    if root.exists(): shutil.rmtree(root, onexc=self._retry_readonly)
+                except OSError as exc:
+                    messagebox.showerror("GameForge", f"The build was not saved, but its folder could not be deleted:\n{root}\n\n{exc}")
+            self.write_log(f"Build cancelled; not added to Saved builds: {label}")
+            self.project_info.set("Build cancelled. Clone again to create another version.")
+
+        # Name and notes first: the build joins Saved builds only from there, so it is never left unsaved.
+        self.edit_build_details(new=(label, record, discard))
 
     def selected_launch_record(self):
         record = self.builds.get(self.selected.get())

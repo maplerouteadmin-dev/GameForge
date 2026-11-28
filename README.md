@@ -10,7 +10,7 @@ On Windows, install Python 3.12 or newer with Tk support and Git on PATH. Double
 
 ## Keep and switch builds
 
-Each clone gets a separate GameForge folder under your chosen install directory. Successful builds appear automatically in **Saved builds** and persist after restarting GameForge. Select a version and choose **Launch**, **Desktop icon**, or **Delete**. If GameForge cannot identify the executable, it asks when you first launch the build or create its shortcut. Confirming deletion permanently removes its managed folder, including any saves there, and its recorded shortcut.
+Each clone gets a separate GameForge folder under your chosen install directory. When a build finishes, its name and notes open at once, filled in with the defaults: **Save build** adds it to **Saved builds** (kept after restarting GameForge), and **Cancel** discards it and deletes its folder, so no build is left set up but unsaved. **Edit build name and notes…** changes them later. Select a version and choose **Launch**, **Desktop icon**, or **Delete**. If GameForge cannot identify the executable, it asks when you first launch the build or create its shortcut. Confirming deletion permanently removes its managed folder, including any saves there, and its recorded shortcut.
 
 ## What it supports today
 
