@@ -14,7 +14,7 @@ Each clone gets a separate GameForge folder under your chosen install directory.
 
 ## What it supports today
 
-On builds that support separate playthroughs, choose a slot from 1 to 10 before launching. Choosing a slot asks nothing; use **Rename…** to give the selected slot a name. Renaming a slot keeps its existing saves. The ten slots are shared by every build: slot 3 is the same playthrough whichever build you launch, so a new build starts with the saves you already have. Slot names and the selected slot are kept in `%LOCALAPPDATA%\GameForge\slots.json`. **Reset slot…** starts that slot again for every build and keeps the old folder.
+On builds that support separate playthroughs, choose a slot from 1 to 10 before launching. Choosing a slot asks nothing; use **Rename save…** to give the selected slot a name. Renaming a slot keeps its existing saves. The ten slots are shared by every build: slot 3 is the same playthrough whichever build you launch, so a new build starts with the saves you already have. Slot names and the selected slot are kept in `%LOCALAPPDATA%\GameForge\slots.json`. **Reset slot…** starts that slot again for every build and keeps the old folder.
 
 | Project signal | Proposed build plan |
 | --- | --- |
