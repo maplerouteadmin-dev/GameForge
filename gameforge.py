@@ -154,6 +154,9 @@ class GameForge(tk.Tk):
         self.estimate = None
         self.bind_class("TEntry", "<Button-3>", self.field_menu, add="+")
         self.builds = json.loads(self.index.read_text("utf-8")) if self.index.exists() else {}
+        # The ten playthrough slots belong to no build: every build launches into the same slot folders.
+        self.slots_file = self.index.with_name("slots.json")
+        self.shared = self.load_slots()
         self._ui()
         self.after(100, self._drain_events)
 
@@ -428,7 +431,7 @@ class GameForge(tk.Tk):
     def show_metrics(self):
         record = self.builds.get(self.selected.get(), {})
         supported = self.supports_new_game(record)
-        names = record.get("slot_names", {})
+        names = self.shared["names"]
         self.slot["values"] = [f"{n} · {names[str(n)]}" if names.get(str(n)) else str(n) for n in range(1, 11)]
         if supported:
             self.slot.current(self.slot_number(record) - 1)
@@ -677,6 +680,65 @@ class GameForge(tk.Tk):
         temp.replace(self.index)
         self.refresh_library()
 
+    def persist_slots(self):
+        self.slots_file.parent.mkdir(parents=True, exist_ok=True)
+        temp = self.slots_file.with_suffix(".tmp")
+        temp.write_text(json.dumps(self.shared, indent=2), encoding="utf-8")
+        temp.replace(self.slots_file)
+
+    def load_slots(self):
+        try:
+            shared = json.loads(self.slots_file.read_text("utf-8"))
+            shared.setdefault("current", 1)
+            for key in ("names", "generations", "folders"):
+                shared.setdefault(key, {})
+            return shared
+        except (OSError, ValueError):
+            pass
+        # First start with shared slots: each slot keeps the save folder a build already used for it (the one
+        # saved to last when two builds used the same number), and its name; nothing is moved or copied.
+        shared = {"current": 1, "names": {}, "generations": {}, "folders": {}}
+        newest = {}
+        for record in self.builds.values():
+            if not self.supports_new_game(record) or not re.fullmatch("[0-9a-f]{32}", record.get("id", "")):
+                continue
+            for number in range(1, 11):
+                key = str(number)
+                folder = self.old_slot_folder(record, number)
+                when = self.last_saved(folder) if folder else None
+                if when is not None and when > newest.get(key, -1):
+                    newest[key] = when
+                    shared["folders"][key] = str(folder)
+                name = record.get("slot_names", {}).get(key)
+                if name:
+                    shared["names"].setdefault(key, name)
+        if newest:
+            shared["current"] = int(max(newest, key=newest.get))
+        self.shared = shared
+        try:
+            self.persist_slots()
+        except OSError:
+            pass
+        return shared
+
+    def old_slot_folder(self, record, number):
+        """Where a build kept slot `number` before slots were shared."""
+        generation = record.get("slot_generations", {}).get(str(number))
+        base = self.index.parent / "playthroughs" / uuid.UUID(record["id"]).hex
+        if generation:
+            return base.parent / f"{base.name}-slot{number}-{uuid.UUID(generation).hex}"
+        if number == 1:
+            return self.wrapper_save_folder(record)
+        return base if number == 2 else base.parent / f"{base.name}-slot{number}"
+
+    @staticmethod
+    def last_saved(folder):
+        try:
+            times = [f.stat().st_mtime for f in (Path(folder) / "7952987A" / "saves").rglob("*") if f.is_file()]
+        except OSError:
+            return None
+        return max(times) if times else None
+
     def save_build(self):
         if not self.repo_dir: return
         exact_outputs = [self.repo_dir / hint for hint in (self.plan.executable_hints if self.plan else [])
@@ -736,29 +798,29 @@ class GameForge(tk.Tk):
         return (len(args) >= 2 and args[0] == "play" and Path(args[1]).name.lower() == "game_scarlett_master.exe"
                 or GameForge.wrapper_save_folder(record) is not None)
 
-    @staticmethod
-    def slot_number(record):
-        return record.get("slot", 2 if record.get("fresh_profile") else 1)
+    def slot_number(self, record=None):
+        number = self.shared.get("current", 1)
+        return number if isinstance(number, int) and 1 <= number <= 10 else 1
 
-    def slot_profile(self, record):
-        number = self.slot_number(record)
-        generation = record.get("slot_generations", {}).get(str(number))
-        if number == 1 and not generation: return None
-        base = self.index.parent / "playthroughs" / uuid.UUID(record["id"]).hex
+    def slot_profile(self, record=None):
+        """The save folder of the selected slot, the same for every build."""
+        key = str(self.slot_number())
+        generation = self.shared["generations"].get(key)
         if generation:
-            return base.parent / f"{base.name}-slot{number}-{uuid.UUID(generation).hex}"
-        return base if number == 2 else base.parent / f"{base.name}-slot{number}"
+            return self.index.parent / "playthroughs" / "shared" / f"slot{key}-{uuid.UUID(generation).hex}"
+        if self.shared["folders"].get(key):
+            return Path(self.shared["folders"][key])
+        return self.index.parent / "playthroughs" / "shared" / f"slot{key}"
 
     def describe_slot(self, record):
         profile = self.slot_profile(record)
-        default = Path(os.environ.get("VICTORY_DATA_DIR") or self.index.parent.parent / "VIctory" / "data")
-        folder = (profile or self.wrapper_save_folder(record) or default) / "7952987A" / "saves"
+        folder = profile / "7952987A" / "saves"
         try:
             stats = [f.stat() for f in folder.rglob("*") if f.is_file()]
         except OSError:
             return "Save stats unavailable"
         if not stats:
-            return "No save files found" if profile else "Original profile · No saves found at default location"
+            return "No save files found (a new game)"
         changed = datetime.fromtimestamp(max(s.st_mtime for s in stats))
         return f"{len(stats)} files · {sum(s.st_size for s in stats)/1024:.1f} KiB · Last saved {changed:%Y-%m-%d %H:%M}"
 
@@ -768,17 +830,18 @@ class GameForge(tk.Tk):
         number = str(self.slot_number(record))
         if not messagebox.askyesno("Reset playthrough?", f"Start playthrough {number} again? Its previous save folder will be kept. Close the game before continuing."): return
         old_path = self.slot_profile(record)
-        generations = record.setdefault("slot_generations", {})
-        previous = generations.get(number)
-        generations[number] = uuid.uuid4().hex
+        before = json.loads(json.dumps(self.shared))
+        # A fresh folder for this slot (every build uses it from now on); the old one is kept as it is.
+        self.shared["generations"][number] = uuid.uuid4().hex
+        self.shared["folders"].pop(number, None)
         try:
-            self.persist()
+            self.persist_slots()
         except OSError as exc:
-            if previous: generations[number] = previous
-            else: del generations[number]
+            self.shared = before
             messagebox.showerror("Reset failed", str(exc))
             return
-        self.write_log(f"Reset playthrough {number}. Previous progress kept in {old_path or 'the original VIctory profile'}.")
+        self.show_metrics()
+        self.write_log(f"Reset playthrough {number} (for every build). Previous progress kept in {old_path}.")
 
     def set_launch_profile(self, rename=False):
         label = self.selected.get()
@@ -789,7 +852,7 @@ class GameForge(tk.Tk):
         if not 1 <= number <= 10:
             return False
         key = str(number)
-        names = dict(record.get("slot_names", {}))
+        names = dict(self.shared["names"])
         if rename or key not in names:
             answer = simpledialog.askstring(
                 f"Playthrough {number}", f"Name slot {number}, or leave it blank to use {number}.",
@@ -798,13 +861,15 @@ class GameForge(tk.Tk):
                 return True
             name = (answer or "").strip()
             names[key] = "" if name == key else name
-        if number == self.slot_number(record) and names == record.get("slot_names", {}):
+        if number == self.slot_number() and names == self.shared["names"]:
             return True
-        self.builds[label] = dict(record, slot=number, slot_names=names)
+        before = json.loads(json.dumps(self.shared))
+        self.shared["current"], self.shared["names"] = number, names
         try:
-            self.persist()
+            self.persist_slots()
+            self.show_metrics()
         except OSError as exc:
-            self.builds[label] = record
+            self.shared = before
             self.show_metrics()
             messagebox.showerror("Could not save launch preference", str(exc))
             return False
