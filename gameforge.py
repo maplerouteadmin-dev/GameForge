@@ -18,13 +18,14 @@ import subprocess
 import threading
 import time
 import statistics
+import sys
 import uuid
 import tempfile
 from datetime import datetime
 import tkinter as tk
 from dataclasses import dataclass
 from pathlib import Path
-from tkinter import filedialog, messagebox, ttk
+from tkinter import filedialog, messagebox, simpledialog, ttk
 
 
 @dataclass
@@ -136,6 +137,7 @@ class GameForge(tk.Tk):
     def __init__(self) -> None:
         super().__init__()
         self.title("GameForge")
+        self.iconbitmap(default=str(Path(__file__).with_name("GameForge.ico")))
         self.geometry("820x690")
         self.minsize(720, 600)
         self.events: queue.Queue[tuple[str, str]] = queue.Queue()
@@ -228,6 +230,19 @@ class GameForge(tk.Tk):
         self.note_preview = tk.StringVar()
         ttk.Label(details, textvariable=self.note_preview).pack(side="left")
         metrics_bar.pack(fill="x", padx=14)
+        row = ttk.Frame(self)
+        row.pack(fill="x", padx=14, after=library)
+        ttk.Label(row, text="Playthrough").pack(side="left")
+        self.slot = ttk.Combobox(row, width=20, state="readonly")
+        self.slot.pack(side="left", padx=5)
+        self.slot.bind("<<ComboboxSelected>>", lambda _: self.set_launch_profile())
+        self.rename_slot_button = ttk.Button(row, text="Rename…", command=lambda: self.set_launch_profile(rename=True))
+        self.rename_slot_button.pack(side="left", padx=(0, 4))
+        self.reset_button = ttk.Button(row, text="Reset slot…", command=self.reset_slot)
+        self.reset_button.pack(side="left")
+        self.slot_stats = tk.StringVar()
+        ttk.Label(row, textvariable=self.slot_stats).pack(side="left", padx=5)
+        ttk.Button(row, text="Refresh stats", command=self.show_metrics).pack(side="right")
         self.metrics_summary = tk.StringVar()
         ttk.Label(metrics_bar, textvariable=self.metrics_summary, wraplength=590).pack(side="left")
         ttk.Button(metrics_bar, text="Edit metrics…", command=self.edit_metrics).pack(side="right")
@@ -412,6 +427,17 @@ class GameForge(tk.Tk):
 
     def show_metrics(self):
         record = self.builds.get(self.selected.get(), {})
+        supported = self.supports_new_game(record)
+        names = record.get("slot_names", {})
+        self.slot["values"] = [f"{n} · {names[str(n)]}" if names.get(str(n)) else str(n) for n in range(1, 11)]
+        if supported:
+            self.slot.current(self.slot_number(record) - 1)
+        else:
+            self.slot.set("")
+        self.slot.configure(state="readonly" if supported else "disabled")
+        self.rename_slot_button.configure(state="normal" if supported else "disabled")
+        self.reset_button.configure(state="normal" if supported else "disabled")
+        self.slot_stats.set(self.describe_slot(record) if supported else "")
         self.repo_link.configure(state="normal" if self.repository_url(record) else "disabled")
         self.edit_details.configure(state="normal" if record else "disabled")
         self.save_game_button.configure(state="normal" if record else "disabled")
@@ -689,12 +715,117 @@ class GameForge(tk.Tk):
             self.persist()
         return record
 
+    @staticmethod
+    def wrapper_save_folder(record):
+        args = record.get("args", [])
+        if Path(record.get("exe", "")).name.lower() not in {"powershell.exe", "pwsh.exe"}:
+            return None
+        try:
+            idx = [arg.lower() for arg in args].index("-file")
+            script = Path(args[idx + 1]).read_text(encoding="utf-8-sig")
+        except (ValueError, IndexError, OSError, UnicodeError):
+            return None
+        if not re.search(r"(?i)\[string\]\s*\$GameForgeDataDir\b", script):
+            return None
+        default = re.search(r"(?im)^\s*\$data\s*=\s*'([^'\r\n]+)'\s*$", script)
+        return Path(default[1]) if default else None
+
+    @staticmethod
+    def supports_new_game(record):
+        args = record.get("args", [])
+        return (len(args) >= 2 and args[0] == "play" and Path(args[1]).name.lower() == "game_scarlett_master.exe"
+                or GameForge.wrapper_save_folder(record) is not None)
+
+    @staticmethod
+    def slot_number(record):
+        return record.get("slot", 2 if record.get("fresh_profile") else 1)
+
+    def slot_profile(self, record):
+        number = self.slot_number(record)
+        generation = record.get("slot_generations", {}).get(str(number))
+        if number == 1 and not generation: return None
+        base = self.index.parent / "playthroughs" / uuid.UUID(record["id"]).hex
+        if generation:
+            return base.parent / f"{base.name}-slot{number}-{uuid.UUID(generation).hex}"
+        return base if number == 2 else base.parent / f"{base.name}-slot{number}"
+
+    def describe_slot(self, record):
+        profile = self.slot_profile(record)
+        default = Path(os.environ.get("VICTORY_DATA_DIR") or self.index.parent.parent / "VIctory" / "data")
+        folder = (profile or self.wrapper_save_folder(record) or default) / "7952987A" / "saves"
+        try:
+            stats = [f.stat() for f in folder.rglob("*") if f.is_file()]
+        except OSError:
+            return "Save stats unavailable"
+        if not stats:
+            return "No save files found" if profile else "Original profile · No saves found at default location"
+        changed = datetime.fromtimestamp(max(s.st_mtime for s in stats))
+        return f"{len(stats)} files · {sum(s.st_size for s in stats)/1024:.1f} KiB · Last saved {changed:%Y-%m-%d %H:%M}"
+
+    def reset_slot(self):
+        record = self.builds.get(self.selected.get(), {})
+        if not self.supports_new_game(record): return
+        number = str(self.slot_number(record))
+        if not messagebox.askyesno("Reset playthrough?", f"Start playthrough {number} again? Its previous save folder will be kept. Close the game before continuing."): return
+        old_path = self.slot_profile(record)
+        generations = record.setdefault("slot_generations", {})
+        previous = generations.get(number)
+        generations[number] = uuid.uuid4().hex
+        try:
+            self.persist()
+        except OSError as exc:
+            if previous: generations[number] = previous
+            else: del generations[number]
+            messagebox.showerror("Reset failed", str(exc))
+            return
+        self.write_log(f"Reset playthrough {number}. Previous progress kept in {old_path or 'the original VIctory profile'}.")
+
+    def set_launch_profile(self, rename=False):
+        label = self.selected.get()
+        record = self.builds.get(label, {})
+        if not self.supports_new_game(record):
+            return True
+        number = self.slot.current() + 1
+        if not 1 <= number <= 10:
+            return False
+        key = str(number)
+        names = dict(record.get("slot_names", {}))
+        if rename or key not in names:
+            answer = simpledialog.askstring(
+                f"Playthrough {number}", f"Name slot {number}, or leave it blank to use {number}.",
+                initialvalue=names.get(key, ""), parent=self)
+            if answer is None and rename:
+                return True
+            name = (answer or "").strip()
+            names[key] = "" if name == key else name
+        if number == self.slot_number(record) and names == record.get("slot_names", {}):
+            return True
+        self.builds[label] = dict(record, slot=number, slot_names=names)
+        try:
+            self.persist()
+        except OSError as exc:
+            self.builds[label] = record
+            self.show_metrics()
+            messagebox.showerror("Could not save launch preference", str(exc))
+            return False
+        return True
+
     def launch(self):
         record = self.selected_launch_record()
         if record:
+            if not self.set_launch_profile():
+                return
             try:
                 exe = Path(record["exe"])
-                subprocess.Popen([str(exe), *record.get("args", [])], cwd=exe.parent)
+                options = {}
+                args = list(record.get("args", []))
+                profile = self.slot_profile(record) if self.supports_new_game(record) else None
+                if profile is not None:
+                    profile.mkdir(parents=True, exist_ok=True)
+                    options["env"] = dict(os.environ, VICTORY_DATA_DIR=str(profile.resolve()))
+                    if self.wrapper_save_folder(record) is not None:
+                        args.extend(["-GameForgeDataDir", str(profile.resolve())])
+                subprocess.Popen([str(exe), *args], cwd=exe.parent, **options)
             except OSError as exc:
                 messagebox.showerror("Launch failed", str(exc))
 
@@ -729,18 +860,38 @@ class GameForge(tk.Tk):
         if not executable.is_file():
             messagebox.showerror("GameForge", "The saved executable is missing.")
             return
-        filename = f"{executable.stem} - {record['id'][:8]}.lnk"
+        target, target_args = executable, record.get("args", [])
+        if self.supports_new_game(record):
+            # Launch through GameForge so the shortcut always uses the playthrough slot chosen most recently.
+            if getattr(sys, "frozen", False):
+                target, target_args = Path(sys.executable).resolve(), ["--launch", record["id"]]
+            else:
+                pythonw = Path(sys.executable).with_name("pythonw.exe")
+                target = pythonw if pythonw.is_file() else Path(sys.executable)
+                target_args = [str(Path(__file__).resolve()), "--launch", record["id"]]
+        label = self.selected.get()
+        generated = re.fullmatch(r"(.*?) · \d{4}-\d\d-\d\d \d\d-\d\d · [0-9a-f]{8}", label)
+        title = generated[1].replace("-", " ").replace("_", " ") if generated else label
+        if generated and any(Path(arg).name.lower() == "game_scarlett_master.exe" for arg in record.get("args", [])):
+            title = "Grand Theft Auto VI"
+        title = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "-", title).strip(" .")[:100] or "Game"
+        filename = f"{title} (GameForge).lnk"
+        icon = self.index.parent / "GameForge.ico"
         # Values are locally chosen paths only; quote them as PowerShell literals.
         def ps_literal(value: Path) -> str:
             return "'" + str(value).replace("'", "''") + "'"
         ps = (
-            "$w=New-Object -ComObject WScript.Shell;$p=Join-Path ($w.SpecialFolders.Item('Desktop')) " + ps_literal(Path(filename)) + ";$s=$w.CreateShortcut($p);"
-            "$s.TargetPath=" + ps_literal(executable) + ";"
-            "$s.Arguments=" + ps_literal(subprocess.list2cmdline(record.get("args", []))) + ";"
+            "$w=New-Object -ComObject WScript.Shell;$d=$w.SpecialFolders.Item('Desktop');$p=Join-Path $d " + ps_literal(filename) + ";"
+            "$base=[IO.Path]::GetFileNameWithoutExtension($p);$i=2;"
+            "while((Test-Path -LiteralPath $p) -and ($p -ne " + ps_literal(record.get("shortcut", "")) + ")){$p=Join-Path $d ($base+' ('+$i+').lnk');$i++};"
+            "$s=$w.CreateShortcut($p);"
+            "$s.TargetPath=" + ps_literal(target) + ";"
+            "$s.Arguments=" + ps_literal(subprocess.list2cmdline(target_args)) + ";"
             "$s.WorkingDirectory=" + ps_literal(executable.parent) + ";"
-            "$s.IconLocation=" + ps_literal(executable) + ";$s.Save();[Console]::OutputEncoding=[Text.UTF8Encoding]::new();Write-Output $p"
+            "$s.IconLocation=" + ps_literal(str(icon) + ",0") + ";$s.Save();[Console]::OutputEncoding=[Text.UTF8Encoding]::new();Write-Output $p"
         )
         try:
+            shutil.copyfile(Path(__file__).with_name("GameForge.ico"), icon)
             result = subprocess.run(["powershell", "-NoProfile", "-Command", "$ErrorActionPreference='Stop';" + ps], check=True, capture_output=True, text=True, encoding="utf-8", errors="replace")
             shortcut = result.stdout.strip()
             record["shortcut"] = shortcut
@@ -749,7 +900,25 @@ class GameForge(tk.Tk):
             messagebox.showinfo("Shortcut created", f"Created:\n{shortcut}")
         except subprocess.CalledProcessError as exc:
             messagebox.showerror("Shortcut failed", exc.stderr or str(exc))
+        except OSError as exc:
+            messagebox.showerror("Shortcut failed", str(exc))
+
+
+def launch_from_shortcut(build_id: str) -> None:
+    app = GameForge()
+    app.withdraw()
+    label = next((label for label, record in app.builds.items() if record.get("id") == build_id), None)
+    if label is None:
+        messagebox.showerror("GameForge", "This shortcut's build is no longer in the GameForge library.")
+    else:
+        app.selected.set(label)
+        app.show_metrics()
+        app.launch()
+    app.destroy()
 
 
 if __name__ == "__main__":
-    GameForge().mainloop()
+    if len(sys.argv) == 3 and sys.argv[1] == "--launch":
+        launch_from_shortcut(sys.argv[2])
+    else:
+        GameForge().mainloop()

@@ -2,6 +2,8 @@
 
 GameForge is a Windows-first local assistant that helps turn a trusted public GitHub game project into a built game with an optional Desktop shortcut.
 
+Created with Claude and Codex.
+
 ## Run
 
 On Windows, install Python 3.12 or newer with Tk support and Git on PATH. Double-click `Run-GameForge.cmd`, or run `python gameforge.py`.
@@ -11,6 +13,8 @@ On Windows, install Python 3.12 or newer with Tk support and Git on PATH. Double
 Each clone gets a separate GameForge folder under your chosen install directory. Successful builds appear automatically in **Saved builds** and persist after restarting GameForge. Select a version and choose **Launch**, **Desktop icon**, or **Delete**. If GameForge cannot identify the executable, it asks when you first launch the build or create its shortcut. Confirming deletion permanently removes its managed folder, including any saves there, and its recorded shortcut.
 
 ## What it supports today
+
+On builds that support separate playthroughs, choose a slot from 1 to 10 before launching. The first time you use a slot, you can give it a name or leave it blank to keep the number. Use **Rename…** to change its name later. Renaming a slot keeps its existing saves.
 
 | Project signal | Proposed build plan |
 | --- | --- |
